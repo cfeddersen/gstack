@@ -14,6 +14,7 @@ import { join } from "path";
 import { spawnSync } from "child_process";
 
 import {
+  buildCodeSyncCommands,
   derivePathOnlyHashLegacyId,
   planHostnameFoldMigration,
   sourceLocalPath,
@@ -836,5 +837,41 @@ describe("sourceLocalPath", () => {
       "sources list --json": { exit: 2, stderr: "db unreachable" },
     });
     expect(sourceLocalPath("any-id", envWithBindir(bindir))).toBeNull();
+  });
+});
+
+describe("buildCodeSyncCommands (--full chains sync→reindex on fresh sources)", () => {
+  // The bug pre-fix: --full ran only `reindex-code`, which is a no-op on a
+  // 0-page source (it only re-embeds existing pages). First /sync-gbrain --full
+  // against a brand-new source therefore silently indexed nothing — the
+  // orchestrator reported "OK code synced (page_count=0)" and gbrain search
+  // returned no hits. Chain `sync --strategy code` (imports pages) → then
+  // `reindex-code` (re-embeds them) so a fresh source actually ends up
+  // populated and embedded after one --full invocation.
+
+  it("incremental mode runs only `sync --strategy code`", () => {
+    const cmds = buildCodeSyncCommands("incremental", "gstack-code-abc-12345678");
+    expect(cmds).toEqual([
+      ["sync", "--strategy", "code", "--source", "gstack-code-abc-12345678"],
+    ]);
+  });
+
+  it("full mode runs `sync --strategy code` FIRST, then `reindex-code`", () => {
+    const cmds = buildCodeSyncCommands("full", "gstack-code-abc-12345678");
+    expect(cmds).toEqual([
+      ["sync", "--strategy", "code", "--source", "gstack-code-abc-12345678"],
+      ["reindex-code", "--source", "gstack-code-abc-12345678", "--yes"],
+    ]);
+    // Order matters: assert sync precedes reindex-code so a regression
+    // that swapped them (which would re-break the fresh-source case) is
+    // caught immediately.
+    expect(cmds[0][0]).toBe("sync");
+    expect(cmds[1][0]).toBe("reindex-code");
+  });
+
+  it("propagates the source id verbatim to both commands in --full mode", () => {
+    const cmds = buildCodeSyncCommands("full", "custom-source-id-9e3baa41");
+    expect(cmds[0]).toContain("custom-source-id-9e3baa41");
+    expect(cmds[1]).toContain("custom-source-id-9e3baa41");
   });
 });

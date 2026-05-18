@@ -412,6 +412,31 @@ function constrainSourceId(prefix: string, raw: string): string {
   return tail ? `${prefix}-${tail}-${hash}` : `${prefix}-${hash}`;
 }
 
+/**
+ * Build the ordered list of gbrain subcommands to run for the code stage.
+ *
+ * Incremental: just `sync --strategy code` (idempotent, mtime fast-path).
+ *
+ * Full: `sync --strategy code` FIRST to import any new or changed pages,
+ * THEN `reindex-code` to re-embed everything. `reindex-code` alone is a
+ * no-op on a fresh 0-page source — it only re-embeds existing pages — so
+ * a first `--full` against a brand-new source (new worktree, post-reinit,
+ * Conductor sibling workspace) would otherwise silently index nothing and
+ * the orchestrator would report `OK code synced (page_count=0)`.
+ *
+ * Exported so the order/composition is unit-testable without spinning up
+ * a real gbrain or shimming spawnGbrain.
+ */
+export function buildCodeSyncCommands(mode: "incremental" | "full", sourceId: string): string[][] {
+  if (mode === "full") {
+    return [
+      ["sync", "--strategy", "code", "--source", sourceId],
+      ["reindex-code", "--source", sourceId, "--yes"],
+    ];
+  }
+  return [["sync", "--strategy", "code", "--source", sourceId]];
+}
+
 // ── Lock file (D1) ─────────────────────────────────────────────────────────
 
 interface LockInfo {
@@ -589,26 +614,27 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
     };
   }
 
-  // Step 2: Run sync or reindex.
-  const syncArgs = args.mode === "full"
-    ? ["reindex-code", "--source", sourceId, "--yes"]
-    : ["sync", "--strategy", "code", "--source", sourceId];
+  // Step 2: Run sync (and reindex-code in --full mode). See
+  // `buildCodeSyncCommands` for why --full must chain sync→reindex.
+  // The dry-run branch returned above, so args.mode here is "incremental" | "full".
+  const syncCommands = buildCodeSyncCommands(args.mode as "incremental" | "full", sourceId);
+  for (const syncArgs of syncCommands) {
+    const syncResult = spawnGbrain(syncArgs, {
+      stdio: args.quiet ? ["ignore", "ignore", "ignore"] : ["ignore", "inherit", "inherit"],
+      timeout: 35 * 60 * 1000,
+      baseEnv: gbrainEnv,
+    });
 
-  const syncResult = spawnGbrain(syncArgs, {
-    stdio: args.quiet ? ["ignore", "ignore", "ignore"] : ["ignore", "inherit", "inherit"],
-    timeout: 35 * 60 * 1000,
-    baseEnv: gbrainEnv,
-  });
-
-  if (syncResult.status !== 0) {
-    return {
-      name: "code",
-      ran: true,
-      ok: false,
-      duration_ms: Date.now() - t0,
-      summary: `gbrain ${syncArgs.join(" ")} exited ${syncResult.status}`,
-      detail: { source_id: sourceId, source_path: root, status: "failed" },
-    };
+    if (syncResult.status !== 0) {
+      return {
+        name: "code",
+        ran: true,
+        ok: false,
+        duration_ms: Date.now() - t0,
+        summary: `gbrain ${syncArgs.join(" ")} exited ${syncResult.status}`,
+        detail: { source_id: sourceId, source_path: root, status: "failed" },
+      };
+    }
   }
 
   // Step 3: Pin this worktree's CWD to the source via .gbrain-source. Subsequent
