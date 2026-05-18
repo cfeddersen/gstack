@@ -837,4 +837,39 @@ describe("sourceLocalPath", () => {
     });
     expect(sourceLocalPath("any-id", envWithBindir(bindir))).toBeNull();
   });
+
+  // gbrain 0.35.x changed the response shape from a bare array to a wrapped
+  // `{ sources: [...] }` object. lib/gbrain-sources.ts handles both shapes
+  // for its own callers but this helper was missed — pre-fix, the bare-array
+  // assumption crashed runCodeImport with "list.find is not a function" on
+  // every /sync-gbrain run against a current gbrain.
+  it("returns local_path when the response is wrapped as { sources: [...] }", () => {
+    makeShim(bindir, {
+      "sources list --json": {
+        stdout: JSON.stringify({
+          sources: [
+            { id: "other-source", local_path: "/x" },
+            { id: "target-id", local_path: "/repo/match" },
+          ],
+        }),
+      },
+    });
+    expect(sourceLocalPath("target-id", envWithBindir(bindir))).toBe("/repo/match");
+  });
+
+  it("returns null when wrapped response is present but target id is missing", () => {
+    makeShim(bindir, {
+      "sources list --json": {
+        stdout: JSON.stringify({ sources: [{ id: "other-source", local_path: "/x" }] }),
+      },
+    });
+    expect(sourceLocalPath("missing-id", envWithBindir(bindir))).toBeNull();
+  });
+
+  it("returns null when the wrapped response has no sources field at all", () => {
+    makeShim(bindir, {
+      "sources list --json": { stdout: JSON.stringify({}) },
+    });
+    expect(sourceLocalPath("any-id", envWithBindir(bindir))).toBeNull();
+  });
 });

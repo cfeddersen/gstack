@@ -284,16 +284,23 @@ function gbrainSupportsSourcesRename(env?: NodeJS.ProcessEnv): boolean {
  * Look up a source's `local_path` from `gbrain sources list --json`.
  * Returns null when the source is absent or the listing fails.
  *
+ * Accepts both response shapes: a bare array (older gbrain) and the wrapped
+ * `{ sources: [...] }` object (gbrain 0.35.x+). `lib/gbrain-sources.ts`
+ * already handles both for its own callers; this helper was missed.
+ *
  * `env` is the environment passed to the spawned `gbrain` process; defaults
  * to `process.env`. Tests inject a PATH that points at a gbrain shim so the
  * helper can be exercised without a real gbrain CLI.
  */
 export function sourceLocalPath(sourceId: string, env?: NodeJS.ProcessEnv): string | null {
-  const list = execGbrainJson<Array<{ id: string; local_path?: string }>>(
+  const raw = execGbrainJson<unknown>(
     ["sources", "list", "--json"],
     { baseEnv: env },
   );
-  if (!list) return null;
+  if (!raw) return null;
+  const list: Array<{ id: string; local_path?: string }> = Array.isArray(raw)
+    ? (raw as Array<{ id: string; local_path?: string }>)
+    : ((raw as { sources?: Array<{ id: string; local_path?: string }> }).sources ?? []);
   const found = list.find((s) => s.id === sourceId);
   return found?.local_path ?? null;
 }
